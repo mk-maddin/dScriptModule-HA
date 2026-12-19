@@ -192,6 +192,10 @@ class dScriptPlatformEntity(Entity):
         except Exception as e:
             _LOGGER.error("%s - %s.%s: async_local_push failed: %s (%s.%s)", self._entry_id, self._board.name, self.uniqueid, str(e), e.__class__.__module__, type(e).__name__)
 
+    async def async_board_recovered(self) -> None:
+        """Async: The board is reachable again - read the current state"""
+        await self.async_local_poll()
+
     async def async_update(self) -> None:
         """Async: Get latest data and states from the device."""
         try:

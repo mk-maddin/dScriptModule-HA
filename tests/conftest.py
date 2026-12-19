@@ -19,6 +19,15 @@ def auto_enable_custom_integrations(enable_custom_integrations):
     yield
 
 
+@pytest.fixture(autouse=True)
+def cache_file(tmp_path, monkeypatch):
+    """Never touch the real /config/.dscriptmodule_cache.json."""
+    path = tmp_path / "cache.json"
+    monkeypatch.setattr("custom_components.dscriptmodule.KNOWN_DATA_FILE", str(path))
+    monkeypatch.setattr("custom_components.dscriptmodule.cache.KNOWN_DATA_FILE", str(path))
+    return path
+
+
 def free_port(ip="127.0.0.1"):
     with socket.socket() as s:
         s.bind((ip, 0))
@@ -33,9 +42,11 @@ class FakeBoard:
         self.requests = []
         self.lights = {1: 0, 2: 0}
         self.server = None
+        self.silent = set()  # commands which are not answered (connection closed without reply, like a booting board)
 
     def response(self, data):
         cmd = data[0]
+        if cmd in self.silent: return b""
         if cmd == 0x30: return STATUS
         if cmd == 0x50: return CONFIG
         if cmd == 0x40:

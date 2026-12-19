@@ -28,8 +28,6 @@ from .const import (
 _LOGGER: Final = logging.getLogger(__name__)
 
 
-#TO-BE-DONE FUNCTION -> save json cache (service call?)
-
 def get_mac_address_from_ip(ip) -> str | None:
     """get mac address form IP - warapper for async execution"""
     try:
@@ -126,6 +124,27 @@ async def async_dScript_GetEntityByUniqueID(hass: HomeAssistant, config_entry_id
     except Exception as e:
         _LOGGER.error("%s - %s: async_dScript_GetEntityByUniqueID: search failed: %s (%s.%s)", config_entry_id, DOMAIN, str(e), e.__class__.__module__, type(e).__name__)
         return None
+
+
+async def async_dScript_RefreshBoardEntities(hass: HomeAssistant, entry_id: str, dSBoard) -> None:
+    """Async: Publish the availability of a board to its entities after a connection check.
+
+    Entities of custom firmware boards are not polled once their state is known, so without this
+    they keep the state 'unavailable' although the board is back.
+    """
+    if dSBoard.available and not dSBoard.entities_stale: return
+    available = dSBoard.available
+    dSBoard.entities_stale = not available
+    board_entry = hass.data[DOMAIN][entry_id][CONF_DEVICES].get(dSBoard.MACAddress, {})
+    _LOGGER.debug("%s - %s: async_dScript_RefreshBoardEntities: available: %s", entry_id, dSBoard.name, available)
+    for key, entity in list(board_entry.items()):
+        if key == CONF_PYOJBECT: continue
+        if entity.hass is None or entity.platform is None: continue # disabled or not added yet
+        try:
+            if available: await entity.async_board_recovered()
+            else: entity.async_write_ha_state()
+        except Exception as e:
+            _LOGGER.error("%s - %s: async_dScript_RefreshBoardEntities: %s failed: %s (%s.%s)", entry_id, dSBoard.name, key, str(e), e.__class__.__module__, type(e).__name__)
 
 
 async def async_dScript_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_entities: Optional[AddEntitiesCallback] = None, dSEntityTypes: list=[], dSBoardList: list=[]) -> None:

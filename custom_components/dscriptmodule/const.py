@@ -18,6 +18,9 @@ CONF_ENTRY_ID: Final = 'entry_id'
 KNOWN_DATA: Final = 'cache'
 KNOWN_DATA_FILE: Final = '/config/.'+DOMAIN+'_'+KNOWN_DATA+'.json'
 
+DEFAULT_MAC: Final = '00:00:00:00:00:00' # MAC address of a board object which did not receive its config yet
+HEARTBEAT_RETRY_DELAYS: Final = (5, 15, 30, 60) # seconds - a booting board sends its heartbeat before it answers requests
+
 DEFAULT_NAME: Final = 'dScriptModule'
 DEFAULT_PORT: Final = 17123
 DEFAULT_PROTOCOL: Final = "binary"

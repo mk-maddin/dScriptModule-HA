@@ -34,6 +34,7 @@ from .const import(
 )
 
 from .utils import(
+    async_dScript_RefreshBoardEntities,
     async_dScript_setup_entry,
 )
 
@@ -143,8 +144,9 @@ class dScriptBoardSensor(dScriptPlatformEntity):
             _LOGGER.error("%s - %s.%s: async_local_poll failed: %s (%s.%s)", self._entry_id, self._board.name, self.uniqueid, str(e), e.__class__.__module__, type(e).__name__)
             return None
         try:
-            if not state == 200 and self._board.available == True: await self._board.async_check_available()
-            elif state == 200 and self._board.available == False: await self._board.async_check_available()
+            if (state == 200) != bool(self._board.available):
+                await self._board.async_check_available()
+                await async_dScript_RefreshBoardEntities(self.hass, self._entry_id, self._board)
             else:
                 _LOGGER.debug("%s - %s: async_local_poll board available unchanged: %s", self._board.friendlyname, self._name, self._board.available)
             self._state = str(state)
@@ -153,6 +155,10 @@ class dScriptBoardSensor(dScriptPlatformEntity):
         except Exception as e:
             _LOGGER.error("%s - %s.%s: async_local_poll failed: %s (%s.%s)", self._entry_id, self._board.name, self.uniqueid, str(e), e.__class__.__module__, type(e).__name__)
 
+
+    async def async_board_recovered(self) -> None:
+        """Async: Nothing to read - this sensor is always polled"""
+        self.async_write_ha_state()
 
     async def async_local_push(self, state=None) -> None:
         """Async: Get the latest status from device after an update was pushed"""

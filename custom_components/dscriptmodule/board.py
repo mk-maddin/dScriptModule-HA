@@ -15,10 +15,12 @@ from homeassistant.const import (
 from homeassistant.helpers import discovery
 
 from dScriptModule import dScriptBoard
+from .cache import async_save_known_board
 from .const import (
     CONF_PYOJBECT,
     CONF_SERVER,
     DEFAULT_AESKEY,
+    DEFAULT_MAC,
     DEFAULT_PORT,
     DEFAULT_PROTOCOL,
     DOMAIN,
@@ -31,6 +33,7 @@ from .entities import (
 )
 from .utils import (
     async_dScript_GetEntityByUniqueID,
+    async_dScript_RefreshBoardEntities,
     async_dScript_setup_entry,
     ProgrammingDebug,
     async_ProgrammingDebug,
@@ -39,8 +42,8 @@ from .utils import (
 _LOGGER: Final = logging.getLogger(__name__)
 
 
-async def async_setup_dScriptBoard(hass: HomeAssistant, entry: ConfigEntry, tcp_ip, tcp_port=DEFAULT_PORT, protocol=DEFAULT_PROTOCOL, aeskey=DEFAULT_AESKEY):
-    """Set up a new dScriptBoard."""
+async def async_setup_dScriptBoard(hass: HomeAssistant, entry: ConfigEntry, tcp_ip, tcp_port=DEFAULT_PORT, protocol=DEFAULT_PROTOCOL, aeskey=DEFAULT_AESKEY) -> bool:
+    """Set up a new dScriptBoard - returns False if the board did not answer completely (yet)."""
     try:
         _LOGGER.debug("%s - %s: async_setup_dScriptBoard: setup board", entry.entry_id, tcp_ip)
         # board init does blocking network I/O (DNS + GetStatus + GetConfig) - never run it inside the event loop
@@ -48,16 +51,25 @@ async def async_setup_dScriptBoard(hass: HomeAssistant, entry: ConfigEntry, tcp_
         entry_data=hass.data[DOMAIN][entry.entry_id]
         if not dSBoard.available: # unreachable boards have no MAC / config yet - they are set up with their next heartbeat
             _LOGGER.warning("%s - %s: async_setup_dScriptBoard: board not reachable - wait for its next heartbeat", entry.entry_id, tcp_ip)
-            return None
+            return False
+        if dSBoard.MACAddress == DEFAULT_MAC: # GetStatus answered but GetConfig did not - the board cannot be identified
+            _LOGGER.warning("%s - %s: async_setup_dScriptBoard: board did not send its config - wait for its next heartbeat", entry.entry_id, tcp_ip)
+            return False
         entry_data.setdefault(CONF_DEVICES, {})
         existing = entry_data[CONF_DEVICES].get(dSBoard.MACAddress, {}).get(CONF_PYOJBECT, None)
         if not existing is None: # keep the existing object - the entities reference it
             _LOGGER.debug("%s - %s: async_setup_dScriptBoard: board already exists: %s", entry.entry_id, tcp_ip, existing.name)
-            existing.IP = dSBoard.IP
-            existing.available = True
+            if existing.IP != dSBoard.IP:
+                _LOGGER.info("%s - %s: async_setup_dScriptBoard: %s has a new IP (before: %s)", entry.entry_id, tcp_ip, existing.name, existing.IP)
+                existing.IP = dSBoard.IP
             entry_data[KNOWN_DATA].setdefault(existing.MACAddress, {})
-            entry_data[KNOWN_DATA][existing.MACAddress][CONF_IP_ADDRESS] = dSBoard.IP # used on the next start
-            return None
+            entry_data[KNOWN_DATA][existing.MACAddress][CONF_IP_ADDRESS] = dSBoard.IP
+            await async_save_known_board(hass, existing.MACAddress, dSBoard.IP, existing.name) # used on the next start
+            if not await existing.async_check_available(full=False):
+                return False
+            await async_dScript_ValidateBoardConfig(hass, entry, existing)
+            await async_dScript_RefreshBoardEntities(hass, entry.entry_id, existing)
+            return True
 
         _LOGGER.debug("%s - %s: async_setup_dScriptBoard: merge known data for: %s", entry.entry_id, tcp_ip, dSBoard.MACAddress)
         dSBoardKnown = entry_data[KNOWN_DATA].get(dSBoard.MACAddress, None)
@@ -75,11 +87,14 @@ async def async_setup_dScriptBoard(hass: HomeAssistant, entry: ConfigEntry, tcp_
         entry_data[KNOWN_DATA].setdefault(dSBoard.MACAddress, {})
         entry_data[KNOWN_DATA][dSBoard.MACAddress][CONF_FRIENDLY_NAME] = dSBoard.name
         entry_data[KNOWN_DATA][dSBoard.MACAddress][CONF_IP_ADDRESS] = dSBoard.IP
+        await async_save_known_board(hass, dSBoard.MACAddress, dSBoard.IP, dSBoard.name)
 
         _LOGGER.debug("%s - %s: async_setup_dScriptBoard: setup platforms", entry.entry_id, tcp_ip)
         await async_dScript_ValidateBoardConfig(hass, entry, dSBoard, True)
+        return True
     except Exception as e:
         _LOGGER.error("%s - %s: async_setup_dScriptBoard: failed: %s (%s.%s)", entry.entry_id, tcp_ip, str(e), e.__class__.__module__, type(e).__name__)
+        return False
 
 
 async def async_dScript_ValidateBoardConfig(hass: HomeAssistant, entry: ConfigEntry, dSBoard: dScriptBoardHA, init=False):
@@ -108,8 +123,12 @@ async def async_dScript_ValidateBoardConfig(hass: HomeAssistant, entry: ConfigEn
                 else: pattr=DSCRIPT_ENTITYTYPETOCOUNTATTR[platform]
                 count_post = getattr(dSBoard, pattr, 0)
                 _LOGGER.debug("%s - %s: async_dScript_ValidateBoardConfig: %s entities count: %s -> %s", entry.entry_id, dSBoard.name, platform, counts_pre[platform], count_post)
-                if counts_pre[platform] == count_post: continue
-                elif counts_pre[platform] < count_post: platforms_add_entities.append(platform)
+                if counts_pre[platform] <= count_post: # also add entities which are missing although the count is unchanged
+                    for identifier in range(1, int(count_post)+1):
+                        uniqueid = create_entity_unique_id(dSBoard, identifier, platform)
+                        if await async_dScript_GetEntityByUniqueID(hass, entry.entry_id, uniqueid, dSBoard.MACAddress) is None:
+                            platforms_add_entities.append(platform)
+                            break
                 elif counts_pre[platform] > count_post:
                     for identifier in list(range(int(count_post)+1,int(counts_pre[platform])+1)):
                         uniqueid = create_entity_unique_id(dSBoard, identifier, platform)
@@ -157,7 +176,8 @@ class dScriptBoardHA(dScriptBoard):
     """Custom variant of dScriptBoard object for HA"""
     available = None
     friendlyname = None
-    MACAddress = '00:00:00:00:00:00'
+    MACAddress = DEFAULT_MAC
+    entities_stale = False #True = the entities have to be refreshed as soon as the board is reachable again
     _ConnectedBoardSensors = 1 #set this fixed to 1 as we have a single board status sensor implemented in HA
     _InstrPerSec = None #dScript instructions per second (last second) - firmware >= 3.9 via status.htm only
     _InstrPerSecMax = None #maximum of _InstrPerSec within the last minute
@@ -189,10 +209,12 @@ class dScriptBoardHA(dScriptBoard):
             if self._SystemFirmwareMajor == 0: #no firmware data means not connected
                 _LOGGER.error("%s - %s: dScriptBoardHA check_available: not connected", self._HostName, self.IP)
                 self.available = False
+                self.entities_stale = True
                 return False 
         except Exception as e:
             _LOGGER.error("%s - %s: dScriptBoardHA check_available: connect failed: %s (%s.%s)", self._HostName, self.IP, str(e), e.__class__.__module__, type(e).__name__)
             self.available = False
+            self.entities_stale = True
             return False
         return self._check_available_post_process()
 
@@ -209,10 +231,12 @@ class dScriptBoardHA(dScriptBoard):
             if self._SystemFirmwareMajor == 0: #no firmware data means not connected
                 _LOGGER.error("%s - %s: dScriptBoardHA async_check_available: not connected", self._HostName, self.IP)
                 self.available = False
+                self.entities_stale = True
                 return False 
         except Exception as e:
             _LOGGER.error("%s - %s: dScriptBoardHA async_check_available: connect failed: %s (%s.%s)", self._HostName, self.IP, str(e), e.__class__.__module__, type(e).__name__)
             self.available = False
+            self.entities_stale = True
             return False
         return self._check_available_post_process()
 
@@ -226,6 +250,7 @@ class dScriptBoardHA(dScriptBoard):
         except Exception as e:
             _LOGGER.error("%s - %s: dScriptBoardHA check_available: post-process failed: %s (%s.%s)", self._HostName, self.IP, str(e), e.__class__.__module__, type(e).__name__)
             self.available = False
+            self.entities_stale = True
             return False
 
         _LOGGER.debug("%s - %s: dScriptBoardHA check_available complete: FW: %s.%s | App: %s.%s | Custom: %s | MAC: %s | IP: %s | Prot: %s", 

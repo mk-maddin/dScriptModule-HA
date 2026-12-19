@@ -25,11 +25,13 @@ from .const import (
 #    DATA_BOARDS,
     DOMAIN,
     DSCRIPT_TOPICTOENTITYTYPE,
+    HEARTBEAT_RETRY_DELAYS,
 )
 from .services import async_registerService
 from .utils import (
     async_dScript_GetBoardByIP,
     async_dScript_GetEntityByUniqueID,
+    async_dScript_RefreshBoardEntities,
     async_ProgrammingDebug,
 #    ProgrammingDebug,
 )
@@ -45,6 +47,7 @@ class dScriptBuiltInServer(object):
         self._entry = entry
         self._entry_id = self._entry.entry_id        
         self.hass = hass
+        self._contacting = set() # IPs of boards which are currently contacted because of a heartbeat
         
         _LOGGER.debug("%s - %s: __init__: create server object", platform, self._entry_id)        
         conf_params=hass.data[DOMAIN][entry.entry_id][CONF_PARAMS]
@@ -117,18 +120,45 @@ class dScriptBuiltInServer(object):
         """Handle incoming hearbeat connection of any board"""
         try:       
             _LOGGER.debug("%s - async_dSBoardHeartbeat: handle %s", sender.sender, event)
-            dSBoard = await async_dScript_GetBoardByIP(self.hass, self._entry, sender.sender)
-            if not dSBoard:
-                _LOGGER.debug("%s - async_dSBoardHearbeat: new board", sender.sender)
-                self.hass.async_create_task(async_setup_dScriptBoard(self.hass, self._entry, sender.sender))
-            else:
-                _LOGGER.debug("%s - async_dSBoardHearbeat: known board %s", sender.sender, dSBoard.friendlyname)
-                if not await dSBoard.async_check_available(full=False) == True: # GetStatus only - config is validated below
-                    _LOGGER.warning("%s - async_dSBoardHearbeat: board unavailable %s", sender.sender, dSBoard.friendlyname)
-                if dSBoard._CustomFirmeware:
-                    self.hass.async_create_task(self.async_dSBoardGetConfig(sender, event))
+            if sender.sender in self._contacting: # a booting board sends several heartbeats
+                _LOGGER.debug("%s - async_dSBoardHearbeat: board is already being contacted", sender.sender)
+                return None
+            self._contacting.add(sender.sender)
+            # background task: retries take minutes and must neither block the caller nor outlive the config entry
+            self._entry.async_create_background_task(self.hass, self._async_contact_board(sender.sender), "dscriptmodule_contact_" + str(sender.sender))
         except Exception as e:
             _LOGGER.error("%s - async_dSBoardHearbeat: failed: %s (%s.%s)", sender.sender, str(e), e.__class__.__module__, type(e).__name__)
+
+    async def _async_contact_board(self, ip) -> None:
+        """Contact a board after its heartbeat - retry, as a booting board may not answer requests yet"""
+        try:
+            for delay in (0,) + tuple(HEARTBEAT_RETRY_DELAYS):
+                if delay > 0:
+                    _LOGGER.debug("%s - _async_contact_board: no answer - retry in %s seconds", ip, delay)
+                    await asyncio.sleep(delay)
+                if await self._async_contact_board_once(ip):
+                    return None
+            _LOGGER.warning("%s - _async_contact_board: board sent a heartbeat but does not answer - wait for its next heartbeat", ip)
+            dSBoard = await async_dScript_GetBoardByIP(self.hass, self._entry, ip)
+            if dSBoard and not dSBoard.available:
+                await async_dScript_RefreshBoardEntities(self.hass, self._entry_id, dSBoard)
+        except Exception as e:
+            _LOGGER.error("%s - _async_contact_board: failed: %s (%s.%s)", ip, str(e), e.__class__.__module__, type(e).__name__)
+        finally:
+            self._contacting.discard(ip)
+
+    async def _async_contact_board_once(self, ip) -> bool:
+        """Set up a new board or check a known one - returns False if the board did not answer"""
+        dSBoard = await async_dScript_GetBoardByIP(self.hass, self._entry, ip)
+        if not dSBoard or dSBoard.IP != ip: # new board or known board (found by MAC) with a new IP
+            _LOGGER.debug("%s - _async_contact_board_once: new board or new IP", ip)
+            return await async_setup_dScriptBoard(self.hass, self._entry, ip)
+        _LOGGER.debug("%s - _async_contact_board_once: known board %s", ip, dSBoard.friendlyname)
+        if not await dSBoard.async_check_available(full=False): # GetStatus only - config is validated below
+            return False
+        await async_dScript_ValidateBoardConfig(self.hass, self._entry, dSBoard)
+        await async_dScript_RefreshBoardEntities(self.hass, self._entry_id, dSBoard)
+        return True
 
     def dSBoardHeartbeat(self, sender, event):
         """Handle incoming hearbeat connection of any board"""

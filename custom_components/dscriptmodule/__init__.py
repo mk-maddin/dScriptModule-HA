@@ -76,10 +76,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     try:
         _LOGGER.debug("%s - async_setup_entry: init dScriptServer", DOMAIN)
         entry_data[CONF_SERVER][CONF_PYOJBECT] = dScriptBuiltInServer(hass, entry)
-        BuiltInServer = entry_data[CONF_SERVER][CONF_PYOJBECT]
-        if BuiltInServer.dScriptServer.State is False:
-            _LOGGER.debug("%s - async_setup_entry: start dScriptServer", DOMAIN)
-            await BuiltInServer.async_dSServerStart("integration_setup")
     except Exception as e:
         _LOGGER.error("%s - async_setup_entry: init server failed: %s (%s.%s)", DOMAIN, str(e), e.__class__.__module__, type(e).__name__)
         entry_data[CONF_SERVER][CONF_PYOJBECT]=None
@@ -96,6 +92,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     except Exception as e:
         _LOGGER.error("%s - async_setup_entry: Setup trigger for platforms failed: %s (%s.%s)", entry.entry_id, str(e), e.__class__.__module__, type(e).__name__)
         return False
+
+    # start listening only after the platforms are ready - a heartbeat before that registers a board without any entities
+    BuiltInServer = entry_data[CONF_SERVER][CONF_PYOJBECT]
+    if BuiltInServer.dScriptServer.State is False:
+        _LOGGER.debug("%s - async_setup_entry: start dScriptServer", DOMAIN)
+        await BuiltInServer.async_dSServerStart("integration_setup")
 
     try:
         _LOGGER.debug("%s - async_setup_entry: register services", entry.entry_id)        

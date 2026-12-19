@@ -65,6 +65,12 @@ class dScriptButtonSensor(dScriptPlatformEntity):
         except Exception as e:
             _LOGGER.error("%s - %s.%s: async_local_poll failed: %s (%s.%s)", self._entry_id, self._board.name, self.uniqueid, str(e), e.__class__.__module__, type(e).__name__) 
 
+    async def async_board_recovered(self) -> None:
+        """Async: The board is reachable again - drop clicks counted meanwhile so automations do not run late"""
+        await self._board.async_GetButton(self._identifier) # resets the click counter of the firmware
+        self._state = 0
+        self.async_write_ha_state()
+
     async def async_local_push(self, state=None) -> None:
         """Async: Get the latest status from device after an update was pushed"""
         try:
