@@ -25,6 +25,7 @@ from .const import (
     DOMAIN,
     DSCRIPT_ENTITYTYPETOCOUNTATTR,
     MANUFACTURER,
+    POLL_RETRY_DELAYS,
 )
 
 _LOGGER: Final = logging.getLogger(__name__)
@@ -57,6 +58,10 @@ class dScriptPlatformEntity(Entity):
     _attributes = {}
     _icon = None
     _name = None
+    _added = False # True = added to Home Assistant and not removed yet
+    _poll_failed = False # True = the last poll was not answered
+    _poll_retry_task = None # pending retries of a failed poll
+    _poll_retry_exhausted = False # True = all retries failed - no further retries until the board answers again
 
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry, dSBoard: dScriptBoardHA, identifier: int, dSEntityType: str, **kwargs) -> None:
         """Initialize the object."""
@@ -178,12 +183,80 @@ class dScriptPlatformEntity(Entity):
         else:
             return True
 
+    async def async_added_to_hass(self) -> None:
+        """Async: The entity was added to Home Assistant"""
+        await super().async_added_to_hass()
+        self._added = True
+
+    async def async_will_remove_from_hass(self) -> None:
+        """Async: The entity gets removed - also called if the config entry is unloaded"""
+        self._added = False
+        self._cancel_poll_retry()
+        await super().async_will_remove_from_hass()
+
+    @callback
+    def _process_poll_result(self, state) -> None:
+        """Store the result of a poll - None (no answer from the board) keeps the last known state and starts the retries"""
+        if state is None:
+            _LOGGER.debug("%s - %s.%s: poll: no answer from board - keep state: %s", self._entry_id, self._board.name, self.uniqueid, self._state)
+            self._poll_failed = True
+            self._start_poll_retry()
+        else:
+            self._poll_answered()
+            self._state = state
+            _LOGGER.debug("%s - %s.%s: poll complete: %s", self._entry_id, self._board.name, self.uniqueid, state)
+        self.async_write_ha_state()
+
+    @callback
+    def _poll_answered(self) -> None:
+        """The current state is known (poll or push) - retries are not needed anymore"""
+        self._poll_failed = False
+        self._poll_retry_exhausted = False
+        self._cancel_poll_retry()
+
+    @callback
+    def _start_poll_retry(self) -> None:
+        """Retry a failed poll in the background - one pending retry per entity"""
+        if not self._added or self._poll_retry_exhausted or self._poll_retry_task is not None:
+            return
+        if not self._board.available or not self._board._CustomFirmeware: # recovery is done by async_board_recovered / never answers
+            return
+        self._poll_retry_task = self._entry.async_create_background_task(self.hass, self._async_poll_retry(), "dscriptmodule_poll_retry_" + self.uniqueid)
+
+    @callback
+    def _cancel_poll_retry(self) -> None:
+        """Cancel pending retries - a retry which is just storing its own result ends by itself"""
+        if self._poll_retry_task is None or self._poll_retry_task is asyncio.current_task():
+            return
+        self._poll_retry_task.cancel()
+        self._poll_retry_task = None
+
+    async def _async_poll_retry(self) -> None:
+        """Async: Poll again with growing delays until the board answers"""
+        try:
+            for delay in POLL_RETRY_DELAYS:
+                await asyncio.sleep(delay)
+                if not self._board.available:
+                    return
+                _LOGGER.debug("%s - %s.%s: poll retry after %s seconds", self._entry_id, self._board.name, self.uniqueid, delay)
+                await self.async_local_poll()
+                if not self._poll_failed:
+                    return
+            if not self._board.available:
+                return
+            self._poll_retry_exhausted = True
+            _LOGGER.warning("%s - %s: board did not answer %s state poll retries - keep state: %s", self._board.name, self.entity_id, len(POLL_RETRY_DELAYS), self._state)
+        finally:
+            if self._poll_retry_task is asyncio.current_task():
+                self._poll_retry_task = None
+
     async def async_local_push(self, state=None) -> None:
         """Async: Get the latest status from device after an update was pushed"""
         try:
             #_LOGGER.debug("%s - %s.%s: async_local_push: %s", self._entry_id, self._board.name, self.uniqueid, state) 
             if not state is None:
                 state = self._state_post_process(state)
+                self._poll_answered()
                 self._state = state
                 self.async_write_ha_state()
                 _LOGGER.debug("%s - %s.%s: async_local_push complete: %s", self._entry_id, self._board.name, self.uniqueid, state) 
@@ -194,6 +267,7 @@ class dScriptPlatformEntity(Entity):
 
     async def async_board_recovered(self) -> None:
         """Async: The board is reachable again - read the current state"""
+        self._poll_retry_exhausted = False
         await self.async_local_poll()
 
     async def async_update(self) -> None:
