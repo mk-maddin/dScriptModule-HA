@@ -143,31 +143,12 @@ class dScriptCover(CoverEntity, dScriptPlatformEntity):
             state = await self._board.async_GetShutter(self._identifier)
             #state = await self.hass.async_add_executor_job(self._board.GetShutter, self._identifier)
             #_LOGGER.debug("%s - %s.%s: async_local_poll state received: %s", self._entry_id, self._board.name, self.uniqueid, state)
-            state = self._state_post_process(state)
-            self._state = state
-            self.async_write_ha_state()
-            _LOGGER.debug("%s - %s: async_local_poll complete: %s", self._board.friendlyname, self._name, state)
+            self._process_poll_result(self._state_post_process(state))
         except TypeError as e:
             _LOGGER.debug("%s - %s.%s: async_local_poll known exception: %s (%s.%s)", self._entry_id, self._board.name, self.uniqueid, str(e), e.__class__.__module__, type(e).__name__)
-            self._state = STATE_UNKNOWN
-            self.async_write_ha_state()
+            self._process_poll_result(None)
         except OSError as e:
             _LOGGER.debug("%s - %s.%s: async_local_poll known exception: %s (%s.%s)", self._entry_id, self._board.name, self.uniqueid, str(e), e.__class__.__module__, type(e).__name__)
-            self._state = STATE_UNKNOWN
-            self.async_write_ha_state()
+            self._process_poll_result(None)
         except Exception as e:
             _LOGGER.error("%s - %s.%s: async_local_poll failed: %s (%s.%s)", self._entry_id, self._board.name, self.uniqueid, str(e), e.__class__.__module__, type(e).__name__)
- 
-    async def async_local_push(self, state=None) -> None:
-        """Async: Get the latest status from device after an update was pushed"""
-        try:
-            #_LOGGER.debug("%s - %s.%s: async_local_push: %s", self._entry_id, self._board.name, self.uniqueid, state) 
-            if not state is None:                    
-                state = self._state_post_process(state)
-                self._state = state
-                self.async_write_ha_state()
-                _LOGGER.debug("%s - %s.%s: async_local_push complete: %s", self._entry_id, self._board.name, self.uniqueid, state) 
-            else:
-                await self.hass.async_create_task(self.async_local_poll())
-        except Exception as e:
-            _LOGGER.error("%s - %s.%s: async_local_push failed: %s (%s.%s)", self._entry_id, self._board.name, self.uniqueid, str(e), e.__class__.__module__, type(e).__name__)

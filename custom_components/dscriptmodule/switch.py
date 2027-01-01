@@ -83,12 +83,9 @@ class dScriptSwitch(SwitchEntity, dScriptPlatformEntity):
             state = await self._board.async_GetSocket(self._identifier)
             #state = await self.hass.async_add_executor_job(self._board.GetSocket, self._identifier)
             #_LOGGER.debug("%s - %s.%s: async_local_poll state received: %s", self._entry_id, self._board.name, self.uniqueid, state)
-            self._state = state
-            self.async_write_ha_state()
-            _LOGGER.debug("%s - %s.%s: async_local_poll complete: %s", self._entry_id, self._board.name, self.uniqueid, state) 
+            self._process_poll_result(state)
         except OSError as e:
             _LOGGER.debug("%s - %s.%s: async_local_poll known exception: %s (%s.%s)", self._entry_id, self._board.name, self.uniqueid, str(e), e.__class__.__module__, type(e).__name__)
-            self._state = STATE_UNKNOWN
-            self.async_write_ha_state()
+            self._process_poll_result(None)
         except Exception as e:
             _LOGGER.error("%s - %s.%s: async_local_poll failed: %s (%s.%s)", self._entry_id, self._board.name, self.uniqueid, str(e), e.__class__.__module__, type(e).__name__) 
